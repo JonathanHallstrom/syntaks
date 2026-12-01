@@ -137,7 +137,7 @@ fn first_winning_spread(
 pub fn spread_road_win(pos: &Position) -> Option<Move> {
     let us = pos.stm();
     let infl = pos.influence(us);
-    let criticals = (infl[0] & infl[1]) | (infl[2] & infl[3]);
+    let criticals = pos.criticals(us);
     let near = criticals
         | criticals.shift(Direction::Up)
         | criticals.shift(Direction::Down)

@@ -264,10 +264,7 @@ fn search<NT: NodeType>(
             }
         }
 
-        if pos.flats_in_hand(pos.stm()) > 0
-            && ((pos.flats_in_hand(pos.stm()) == 1 && pos.caps_in_hand(pos.stm()) == 0)
-                || pos.occ().popcount() == Square::COUNT as u32 - 1)
-        {
+        if can_end_on_flats(pos, pos.stm()) {
             let hfcd = pos.hfcd(pos.stm());
 
             if hfcd >= -1 {
@@ -304,6 +301,8 @@ fn search<NT: NodeType>(
     }
 
     let mut depth = depth.min(MAX_DEPTH);
+
+    let ntm_flat_threat = !NT::ROOT_NODE && ntm_flat_threat(pos, beta);
 
     let excluded = thread.stack[ply].excluded;
 
@@ -395,7 +394,7 @@ fn search<NT: NodeType>(
             - RFP_IMPROVING * i32::from(improving)
             - RFP_OPP_WORSENING * i32::from(opp_worsening))
         .max(0);
-        if depth <= 10 && static_eval - rfp_margin >= beta {
+        if depth <= 10 && !ntm_flat_threat && static_eval - rfp_margin >= beta {
             return if !is_decisive(static_eval) && !is_decisive(beta) {
                 ilerp::<1024>(static_eval, beta, RFP_FAILFIRM_T.val())
             } else {
@@ -407,7 +406,12 @@ fn search<NT: NodeType>(
         tunable!(NMP_DEPTH_SCALE: i32 = 504; range(0, 1024));
 
         // nullmove pruning (nmp)
-        if expected_cutnode && depth >= 4 && static_eval >= beta && thread.stack[ply - 1].mv.is_some() {
+        if expected_cutnode
+            && !ntm_flat_threat
+            && depth >= 4
+            && static_eval >= beta
+            && thread.stack[ply - 1].mv.is_some()
+        {
             let r = (NMP_BASE_R + NMP_DEPTH_SCALE * depth) / 1024;
 
             let new_pos = thread.apply_nullmove(ply, pos);
@@ -654,10 +658,7 @@ fn search<NT: NodeType>(
                 r -= lmr_history * HIST_LMR / 32768;
                 r -= (correction.abs() * CORR_LMR / 64).min(1024);
 
-                let our_influence = new_pos.influence(pos.stm());
-                let threats = (((our_influence[0] & our_influence[1]) | (our_influence[2] & our_influence[3]))
-                    & !new_pos.occ())
-                .popcount() as i32;
+                let threats = (new_pos.criticals(pos.stm()) & !new_pos.occ()).popcount() as i32;
                 r -= THREAT_LMR * threats.min(2);
 
                 if mv.is_spread() {
@@ -836,12 +837,41 @@ fn search<NT: NodeType>(
     best_score
 }
 
-fn account_for_spread(score: Score, pos: &Position, ply: usize, beta: Score) -> Score {
-    if score < beta && spread_road_win(pos).is_some() {
-        win_in(ply + 1)
-    } else {
-        score
+fn can_end_on_flats(pos: &Position, color: Color) -> bool {
+    pos.flats_in_hand(color) > 0
+        && ((pos.flats_in_hand(color) == 1 && pos.caps_in_hand(color) == 0)
+            || pos.occ().popcount() == Square::COUNT as u32 - 1)
+}
+
+fn ntm_flat_threat(pos: &Position, beta: Score) -> bool {
+    let hfcd = pos.hfcd(pos.stm().flip());
+    can_end_on_flats(pos, pos.stm().flip()) && (hfcd >= -1 || (hfcd == -2 && beta > 0))
+}
+
+fn account_for_wins(score: Score, pos: &Position, ply: usize, beta: Score) -> Score {
+    if score >= beta {
+        return score;
     }
+
+    if !(pos.criticals(pos.stm()) & !pos.occ()).is_empty() {
+        return win_in(ply + 1);
+    }
+
+    let flat_end = can_end_on_flats(pos, pos.stm());
+    let hfcd = pos.hfcd(pos.stm());
+    if flat_end && hfcd >= -1 {
+        return win_in(ply + 1);
+    }
+
+    if spread_road_win(pos).is_some() {
+        return win_in(ply + 1);
+    }
+
+    if flat_end && hfcd == -2 {
+        return score.max(0);
+    }
+
+    score
 }
 
 fn leaf<NT: NodeType>(
@@ -870,7 +900,7 @@ fn leaf<NT: NodeType>(
             Some(TtFlag::Exact) => true,
         }
     {
-        return account_for_spread(tt_entry.score, pos, ply, beta);
+        return account_for_wins(tt_entry.score, pos, ply, beta);
     }
 
     let raw_eval = if tt_hit {
@@ -905,9 +935,9 @@ fn leaf<NT: NodeType>(
             TtFlag::LowerBound => i32::max(static_eval, score),
             TtFlag::Exact => unreachable!(),
         };
-        return account_for_spread(score, pos, ply, beta);
+        return account_for_wins(score, pos, ply, beta);
     }
-    account_for_spread(static_eval, pos, ply, beta)
+    account_for_wins(static_eval, pos, ply, beta)
 }
 
 fn run_search(shared: Arc<SharedContext>, ctx: &SearchContext, thread: &mut ThreadData) {

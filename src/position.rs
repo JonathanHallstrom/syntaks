@@ -482,6 +482,12 @@ impl Position {
     }
 
     #[must_use]
+    pub fn criticals(&self, color: Color) -> Bitboard {
+        let [up, down, left, right] = self.influence[color];
+        (up & down) | (left & right)
+    }
+
+    #[must_use]
     fn has_no_more_pieces(&self, color: Color) -> bool {
         self.flats_in_hand(color) == 0 && self.caps_in_hand(color) == 0
     }
